@@ -19,7 +19,7 @@ November 2025.
 $ python demo.py
 ...
 === DEMO 4: Comparison with Linear Growth ===
-
+...
 Interaction | Smart Pruner | Dumb Pruner | Difference
 ------------------------------------------------------------
           5 |         1548 |        1935 | +       387
@@ -101,17 +101,28 @@ in the results docs means only that.
 
 From `results/experiment_5/swe_bench_exp_20251105_091500.json`:
 
-- Two continuous-pruning runs (django-11039 and django-11049) hit the API usage limit on
-  every call and recorded 0 tokens. The headline 62.7% token reduction in
-  [N15_RESULTS_ANALYSIS.md](results/experiment_5/N15_RESULTS_ANALYSIS.md) counts them.
-  Across the 13 problems that completed under both strategies, total tokens fell from
-  36,631,425 to 14,910,991, a **59.3%** reduction.
-- Estimated peak context on those 13 averaged 103,612 tokens with the baseline and 26,874
-  with continuous pruning. The highest continuous peak was 44,344.
+- **API errors affect six of the 15 problem pairs.** Two continuous-pruning runs
+  (django-11039 and django-11049) hit the usage limit on every call and recorded 0 tokens.
+  Four more logged errors partway through: continuous django-11019 (usage limit) and
+  sympy-12419 (a 500), and baseline requests-3362 and requests-863 (400s). The
+  conversation logs keep only every 5th turn, so they can't show that any run was
+  error-free. Every figure below carries that caveat.
+- Total tokens, depending on which pairs are counted:
+
+  | Pairs counted | Baseline | Continuous | Reduction |
+  |---|---|---|---|
+  | All 15 (the 62.7% headline in [N15_RESULTS_ANALYSIS.md](results/experiment_5/N15_RESULTS_ANALYSIS.md)) | 39,927,662 | 14,910,991 | 62.7% |
+  | 13 with nonzero recorded tokens under both | 36,631,425 | 14,910,991 | 59.3% |
+  | 9 with no logged API error | 23,848,452 | 9,497,877 | 60.2% |
+
+- Estimated peak context on the 13 pairs with nonzero recorded tokens averaged 103,612
+  tokens with the baseline and 26,874 with continuous pruning. The highest continuous
+  peak was 44,344.
 - The baseline compacted in 7 of 15 problems. sympy-11400 had one hinted file, so it ran
   for only 2 turns under both.
 
-So, for this scripted workload, continuous pruning sent far fewer tokens. Whether an agent
+So, for this scripted workload, continuous pruning sent roughly 60% fewer tokens on every
+count, with the errors above unresolved. Whether an agent
 solves problems as well with the pruned context wasn't tested.
 
 ## Reproducing Experiment 5
@@ -134,9 +145,10 @@ logs to `/tmp`.
 
 ## Status
 
-- In `pytest test_pruner.py test_baseline.py`, the `TestAdaptiveRate` tests fail. They
-  expect the 0.90–1.10 adaptive rate that `add_interaction()` replaced with the
-  warmup/ramp schedule. The rest pass.
+- In `pytest test_pruner.py test_baseline.py`, three of the nine `TestAdaptiveRate` tests
+  fail: `test_adaptive_rate_history_tracking`, `test_adaptive_rate_in_metrics_summary` and
+  `test_adaptive_rate_integration`. They expect `add_interaction()` to use the 0.90–1.10
+  adaptive rate, which it replaced with the warmup/ramp schedule. The rest pass.
 - `demo.py` still prints "removes 110% of added" in Demo 1, which describes the old rate.
 - The sprint and results documents in the repo root, `docs/` and `results/` are working
   notes written as the project went. Read their claims with the caveats above in mind:
