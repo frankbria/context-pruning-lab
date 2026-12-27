@@ -1,342 +1,172 @@
 # Context Pruning Lab
 
+[![License: MIT](https://img.shields.io/github/license/frankbria/context-pruning-lab)](LICENSE)
 [![Follow on X](https://img.shields.io/twitter/follow/FrankBria18044?style=social)](https://x.com/FrankBria18044)
 
-**Experimental validation of continuous context pruning for LLM agents**
+> An experiment: does pruning an agent's context a little after every turn beat waiting
+> until it's nearly full and compacting it all at once?
 
-## The Problem
+Coding agents usually let their context grow until it reaches about 80% of the window, then
+summarize it in one go. This lab tests the alternative: score every item in the context
+after each interaction and drop the least important ones, so the context never gets near
+the limit. It's for anyone building or studying agent memory who wants a small,
+readable implementation and an honest record of what was and wasn't shown.
 
-Traditional LLM conversation management waits until context is ~80% full, then performs batch compaction. This causes:
-1. **Degradation**: Agent becomes "dumb" after 2-3 compaction cycles
-2. **Loss of rationale**: WHY decisions were made gets lost
-3. **Jarring resets**: Conversation "restarts" with compressed context
-4. **Linear growth**: Context grows linearly until catastrophic failure
+It's a research prototype, not a library or a Claude Code plugin. Work stopped in
+November 2025.
 
-## The Solution: Continuous Pruning
+```text
+$ python demo.py
+...
+=== DEMO 4: Comparison with Linear Growth ===
 
-Instead of waiting for crisis, prune **after every interaction**:
-
-```
-After each interaction:
-1. Add new content (user message + agent response)
-2. Score ALL context items for importance
-3. Remove ~110% of what was just added (lowest-scored items)
-4. Result: Context oscillates around target size, never explodes
-```
-
-**Benefits**:
-- ✅ No degradation (gradual, not lossy compression)
-- ✅ Critical info preserved (CORE tier never pruned)
-- ✅ Steady state (context stays 20-30% full indefinitely)
-- ✅ Smooth operation (no jarring resets)
-
-## Documentation
-
-📘 **[Technical Specification](TECHNICAL_SPECIFICATION.md)** - Comprehensive Phase I research specification
-📄 **[Specification Summary](SPEC_SUMMARY.md)** - Quick reference guide
-📋 **[Implementation Workflow](IMPLEMENTATION_WORKFLOW.md)** - Sprint-based project plan and execution guide
-
-## Project Structure
-
-```
-context-pruning-lab/
-├── README.md                           # This file
-├── TECHNICAL_SPECIFICATION.md          # Formal research specification
-├── SPEC_SUMMARY.md                     # Quick reference guide
-├── IMPLEMENTATION_WORKFLOW.md          # Sprint-based implementation plan
-├── SPRINT_1_SUMMARY.md                 # Sprint 1 completion report
-├── SPRINT_2_PROGRESS.md                # Sprint 2 progress tracking
-├── SPRINT_2_SUMMARY.md                 # Sprint 2 completion report ✅
-├── SPRINT_3_SUMMARY.md                 # Sprint 3 completion report ✅
-├── FUTURE_RESEARCH.md                  # Phase II research directions
-├── requirements.txt                    # Minimal dependencies
-├── pruner.py                          # Core algorithm with CORE budget enforcement
-├── baseline.py                        # Discrete compaction baseline (rule-based) ✅
-├── test_pruner.py                     # Pruner unit tests (39 tests)
-├── test_baseline.py                   # Baseline unit tests (15 tests) ✅
-├── demo.py                            # Interactive demo
-├── docs/
-│   └── QUICK_START_GUIDE.md           # Quick start implementation guide
-└── experiments/
-    ├── experiment_1_linear_growth.py  # Stability validation ✅
-    ├── convergence_validation.py      # Multi-scenario adaptive rate tests ✅
-    ├── experiment_1_debug.py          # Debugging utilities
-    ├── experiment_3_preservation.py   # Information preservation ✅
-    ├── experiment_3_results.png       # Experiment 3 visualization ✅
-    └── experiment_4_code_quality.py   # Code generation benchmark (to be implemented)
+Interaction | Smart Pruner | Dumb Pruner | Difference
+------------------------------------------------------------
+          5 |         1548 |        1935 | +       387
+         10 |         2484 |        3870 | +      1386
+         15 |         2871 |        5805 | +      2934
+         20 |         2871 |        7740 | +      4869
+         25 |         2871 |        9675 | +      6804
 ```
 
-## Quick Start
+## Quick start
+
+Python 3 (checked with 3.13). The pruner, the baseline, their tests and the demo use only the
+standard library plus pytest.
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+git clone https://github.com/frankbria/context-pruning-lab.git
+cd context-pruning-lab
+python -m venv .venv && source .venv/bin/activate
+pip install pytest
 
-# Run all tests (54 tests, all passing)
-pytest test_pruner.py test_baseline.py -v
-
-# Run interactive demo
-python demo.py
-
-# Run experiments
-python experiments/experiment_1_linear_growth.py      # Stability validation ✅
-python experiments/convergence_validation.py          # Multi-scenario validation ✅
+python demo.py                               # four demos; press Enter between them
+pytest test_pruner.py test_baseline.py -q    # see "Status" for current failures
 ```
 
-## Algorithm Overview
+`pip install -r requirements.txt` adds matplotlib, pandas and the Anthropic SDK. Experiments
+1 and 3 need matplotlib (and Experiment 3 needs numpy), and they save a PNG under `experiments/`.
 
-### Four-Tier Architecture
+## How it works
 
-```
-CORE TIER (Immutable, never pruned)
-├─ Critical decisions with rationale
-├─ Architectural choices
-├─ Security constraints
-└─ Project requirements
-    ↓
-HOT TIER (Active context, continuous pruning)
-├─ Recent messages
-├─ Current task
-└─ Active files
-    ↓
-WARM TIER (Queryable archive)
-├─ Related context
-└─ Load on-demand
-    ↓
-COLD TIER (Long-term storage)
-└─ Historical data
-```
+There are two context managers. Both estimate tokens as characters ÷ 4.
 
-### Importance Scoring
+**`ContinuousPruner`** (`pruner.py`): after each interaction it adds the user message and
+the agent reply, rescores every item, and removes the lowest-scoring items until it has
+removed a set fraction of the tokens just added.
 
-Each context item scored 0.0-1.0 based on:
-- **Recency** (40%): Exponential decay, half-life ~10 interactions
-- **Access frequency** (20%): How often referenced
-- **Item type** (30%): Some types more important (decisions > logs)
-- **Manual pins** (10%): User/agent marked as critical
+- **Score** (0–1): recency (40%, exponential decay with a 10-interaction scale), access
+  count (20%), item type (30%, for example `core_decision` 1.0, `user_message` 0.70,
+  `debug_log` 0.30), and a pin bonus (10%).
+- **Never pruned:** CORE-tier items, pinned items, anything scoring 0.95 or higher, and the
+  last 3 interactions.
+- **How much is removed:** 10% of the added tokens for the first 5 interactions, rising
+  linearly to 60% by interaction 15, then 60% from there on. `target_size` doesn't change
+  this. It's used for utilization figures and the CORE budget (CORE capped at 25% of
+  `target_size`, with overflow put in HOT at importance 0.95).
+- **Removed items** are relabelled WARM or COLD in memory. Nothing is stored or retrievable.
 
-### Adaptive Pruning Strategy
+An older adaptive rate (0.90–1.10 of the added tokens, tuned by utilization) is still in
+the file as `calculate_adaptive_rate()`, but `add_interaction()` no longer uses it.
 
-```python
-def prune_after_interaction(new_user_msg, new_agent_response):
-    # 1. Add new content
-    tokens_added = add_to_context(new_user_msg, new_agent_response)
+**`DiscreteCompactionBaseline`** (`baseline.py`): a rule-based stand-in for batch
+compaction. When the context reaches 80% of `target_size`, it keeps the last 5
+interactions and the top 20% of older items by importance, aiming for 30%. It doesn't
+summarize anything; it only drops items.
 
-    # 2. Score all items
-    for item in context:
-        item.importance = calculate_importance(item)
+## What was tested, and what the repo records
 
-    # 3. Calculate adaptive pruning rate (90-110% based on utilization)
-    pruning_rate = calculate_adaptive_rate(current_utilization, core_usage)
-    target_remove = tokens_added * pruning_rate
+| Experiment | What it does | Recorded result |
+|---|---|---|
+| 1. Stability (`experiments/experiment_1_linear_growth.py`) | Synthetic interactions through the pruner | Context levels off instead of growing linearly. Its acceptance checks were written for the older adaptive rate. |
+| Convergence (`experiments/convergence_validation.py`) | Five synthetic scenarios (5K/20K/40K targets, several seeds) | Passed under the adaptive rate. With the current code it reports 0 of 5, because the rate is no longer within 0.90–1.10. |
+| 2. CORE budget | Unit tests for the 25% CORE cap | Covered in `test_pruner.py`. |
+| 3. Information preservation (`experiments/experiment_3_preservation.py`) | Plants decisions, then checks keyword recall after 200 interactions | Both strategies recalled 100%, so the experiment didn't separate them (see [SPRINT_3_SUMMARY.md](SPRINT_3_SUMMARY.md)). |
+| 4. Two-agent pilot (`experiments/experiment_4/`) | Claude as coder and simulated user on simple tasks | Pilot only: [results/experiment_4/PILOT_RESULTS.md](results/experiment_4/PILOT_RESULTS.md). |
+| 5. SWE-bench token use (`experiments/experiment_5/`) | 15 SWE-bench Lite problems × both strategies, with Claude Sonnet 4 | See below. |
 
-    # 4. Remove lowest-scored items (excluding CORE tier)
-    remove_lowest_scored(target_remove, exclude_core=True)
+### Experiment 5 in detail
 
-    # Result: Context self-regulates to steady state
-```
+The runner clones each problem's repository at its base commit. It sends the problem
+statement, then feeds up to 40 files one message per turn, and Claude replies to each. The
+files are the ones named in the problem's hints. If none are named, it uses the first 40
+Python files found in the repo, which are often unrelated to the bug (for psf/requests they
+started with `docs/conf.py` and the bundled `chardet` package). Both strategies get the
+same files in the same order. The agent's replies don't steer what it reads next.
 
-**Key Features**:
-- **Adaptive Rate**: Self-regulating pruning rate (0.90-1.10) based on system state
-  - Low utilization (<20%): Rate 0.95 - allows context growth
-  - Target range (30-50%): Rate 1.10 - maintains steady state
-  - High utilization (>70%): Rate 1.10 - forces aggressive pruning
-  - CORE pressure (>25%): +0.05 adjustment to protect CORE budget
-- **CORE Budget Enforcement** (✅ Sprint 2): Protected tier never exceeds 25% of target capacity
-  - Hard constraint: CORE tier capped at 25% of target size
-  - Overflow handling: Excess items redirect to HOT tier with importance=0.95
-  - Budget tracking: Real-time utilization monitoring and warnings
-  - Graceful degradation: System continues operating under budget pressure
-- **Multi-Factor Scoring**: Combines recency (40%), access frequency (20%), item type (30%), and manual pins (10%)
-- **Convergence**: Adaptive rate converges to steady state within 20 interactions
+What it measures is the input and output tokens billed by the API, and the estimated peak
+context. It doesn't check whether a fix was produced or correct. The runner marks a run
+successful when it got past the first turn (`success=(turns > 1)`), so the "15/15 success"
+in the results docs means only that.
 
-## Research Approach
+From `results/experiment_5/swe_bench_exp_20251105_091500.json`:
 
-**Phase I: Concept Validation** (Current)
-- Prove continuous pruning is functional and superior to discrete compaction
-- Run four validation experiments (see Technical Specification)
-- Benchmark against rule-based discrete compaction simulator
+- Two continuous-pruning runs (django-11039 and django-11049) hit the API usage limit on
+  every call and recorded 0 tokens. The headline 62.7% token reduction in
+  [N15_RESULTS_ANALYSIS.md](results/experiment_5/N15_RESULTS_ANALYSIS.md) counts them.
+  Across the 13 problems that completed under both strategies, total tokens fell from
+  36,631,425 to 14,910,991, a **59.3%** reduction.
+- Estimated peak context on those 13 averaged 103,612 tokens with the baseline and 26,874
+  with continuous pruning. The highest continuous peak was 44,344.
+- The baseline compacted in 7 of 15 problems. sympy-11400 had one hinted file, so it ran
+  for only 2 turns under both.
 
-**Phase II: Production Implementation** (Future)
-- MCP server integration with Claude Code
-- Full WARM/COLD tier implementation
-- LLM-based baseline comparison
-- Real-world user testing
+So, for this scripted workload, continuous pruning sent far fewer tokens. Whether an agent
+solves problems as well with the pruned context wasn't tested.
 
-## Experiments
+## Reproducing Experiment 5
 
-**See [TECHNICAL_SPECIFICATION.md](TECHNICAL_SPECIFICATION.md) for complete experimental design.**
+This spends real API credit: the scripts estimate roughly $130 per strategy for 20
+problems. It also clones each problem's repository under `data/swe_bench/`.
 
-### Experiment 1: Stability Validation ✅
-**Status**: **Complete** (Sprint 1)
-**Goal**: Prove no linear growth, verify steady-state convergence
-**Results**:
-- All 5 acceptance criteria PASS
-- Adaptive rate converges at t=20 interactions
-- Context maintains stability (no linear growth)
-- Rate stays within bounds [0.90, 1.10]
-- Comprehensive 4-panel visualization generated
-
-### Convergence Validation ✅
-**Status**: **Complete** (Sprint 1)
-**Goal**: Validate adaptive pruning rate across multiple scenarios
-**Results**:
-- 5/5 scenarios passed (100%)
-- Tested across different target sizes (5K, 20K, 40K)
-- Consistent behavior across random seeds
-- Average convergence time: 20 interactions
-- All rates within bounds [0.90, 1.10]
-
-### Experiment 2: CORE Budget Enforcement ✅
-**Status**: **Complete** (Sprint 2)
-**Goal**: Verify CORE tier never exceeds 25% budget
-**Results**:
-- CORE budget enforcement working perfectly
-- All overflow scenarios handled gracefully
-- Comprehensive test coverage (54/54 passing)
-
-### Experiment 3: Information Preservation ⚠️
-**Status**: **Preliminary** (Sprint 3)
-**Goal**: Demonstrate >90% CORE decision recall vs. <70% for discrete baseline
-**Results**:
-- **Continuous Pruning**: 100% recall ✅
-- **Discrete Baseline**: 100% recall ❌ (expected <70%)
-- **Improvement**: 0% (no discrimination)
-- **Conclusion**: Hypothesis unproven with synthetic testing
-- **Key Learning**: Baseline's "keep top 20% important" heuristic surprisingly robust
-- **Next Step**: Sprint 4 (real coding tasks) required for validation
-
-### Experiment 4: Code Quality Benchmark (PRIMARY)
-**Status**: To be implemented (Sprint 5-6), **P0 critical**
-**Goal**: Equal or better code generation on SWE-bench-Lite Extended tasks
-**Benchmark**: 50 extended multi-turn coding tasks
-
-## Integration with Claude Code
-
-This algorithm will be integrated into the Codeframe Plugin Marketplace as a `before_compact` hook:
-
-```javascript
-// .claude/hooks/before_compact.js
-export default async function beforeCompact(context) {
-    const result = await callTool('mcp__codeframe__continuous_prune', {
-        current_context: context,
-        target_reduction: 0.30
-    });
-    return result.pruned_context;
-}
+```bash
+pip install -r requirements.txt datasets
+export ANTHROPIC_API_KEY=...
+python experiments/experiment_5/experiment_runner.py 15   # number of problems; default 2
 ```
 
-See: [codeframe-claude-plugin](https://github.com/frankbria/codeframe-claude-plugin)
+`datasets` isn't in `requirements.txt`. Without it, or if SWE-bench Lite can't be
+downloaded, the loader prints a warning and switches to simulated problems, and the run
+carries on with those. Results go to
+`results/experiment_5/`, with per-problem conversation logs that record every 5th turn.
+`experiments/experiment_5/run_n20_overnight.sh` wraps the same command with `uv run` and
+logs to `/tmp`.
+
+## Status
+
+- In `pytest test_pruner.py test_baseline.py`, the `TestAdaptiveRate` tests fail. They
+  expect the 0.90–1.10 adaptive rate that `add_interaction()` replaced with the
+  warmup/ramp schedule. The rest pass.
+- `demo.py` still prints "removes 110% of added" in Demo 1, which describes the old rate.
+- The sprint and results documents in the repo root, `docs/` and `results/` are working
+  notes written as the project went. Read their claims with the caveats above in mind:
+  the N=15 analysis ends "READY FOR PRODUCTION DEPLOYMENT", and
+  [docs/BLOG_POST_N15_RESULTS.md](docs/BLOG_POST_N15_RESULTS.md) reads the 100% success
+  rate as "No Quality Degradation". Both rest on the `turns > 1` measure.
+- A Claude Code integration through
+  [codeframe-claude-plugin](https://github.com/frankbria/codeframe-claude-plugin) was
+  planned. It appears only in that repo's specification documents.
+- [TECHNICAL_SPECIFICATION.md](TECHNICAL_SPECIFICATION.md) has the original research
+  design, and [FUTURE_RESEARCH.md](FUTURE_RESEARCH.md) the ideas left open.
+
+## Layout
+
+```text
+pruner.py, baseline.py         the two context managers
+test_pruner.py, test_baseline.py
+demo.py                        interactive demo of the pruner
+experiments/                   experiments 1, 3, convergence; experiment_4/ and experiment_5/
+data/                          synthetic conversation scripts and SWE-bench task list
+results/                       recorded results for experiments 4 and 5
+docs/, *.md in the root        specifications, sprint notes and write-ups
+```
 
 ## Contributing
 
-This is an experimental project. Contributions welcome:
-- Algorithm improvements
-- Additional experiments
-- Performance optimizations
-- Integration with other LLM frameworks
+Issues and pull requests are welcome. The most useful next step would be measuring
+solution quality in Experiment 5, for example by running each problem's tests against the
+agent's patch.
 
 ## License
 
-MIT License - See LICENSE file
-
----
-
-## Sprint Progress
-
-### Sprint 1: Adaptive Pruning Rate ✅ **COMPLETE**
-**Duration**: Week 1-2
-**Status**: 100% complete (5/5 tasks)
-
-**Completed**:
-- ✅ T1.1: `calculate_adaptive_rate()` function implemented
-- ✅ T1.2: Adaptive rate integrated into pruner
-- ✅ T1.3: Comprehensive unit tests (9 tests, all passing)
-- ✅ T1.4: Experiment 1 updated with convergence tracking
-- ✅ T1.5: Multi-scenario validation (5/5 passing)
-
-**Key Achievements**:
-- Adaptive rate formula validated and working
-- Convergence behavior confirmed (<20 interactions)
-- Cold-start limitation documented
-- Test coverage: 23/23 passing (100%)
-- Ready for Sprint 2
-
-### Sprint 2: CORE Budget Enforcement ✅ **COMPLETE**
-**Duration**: Week 3-4
-**Status**: 100% complete (5/5 tasks complete)
-
-**Completed**:
-- ✅ T2.1: `CoreBudgetEnforcer` class implemented
-- ✅ T2.2: Budget enforcer integrated into pruner
-- ✅ T2.4: `DiscreteCompactionBaseline` class implemented
-  - Rule-based discrete compaction simulator
-  - 80% threshold trigger, compresses to 30% target
-  - Preserves recent 5 interactions fully
-  - Lossy compression of older content (top 20% by importance)
-- ✅ T2.5: Baseline validation tests completed
-  - 15 comprehensive unit tests (all passing)
-  - Integration test: baseline vs. pruner comparison
-- ✅ T2.7: Integration testing & documentation complete
-  - 8 integration tests validating all components
-  - Sprint 2 completion summary prepared
-  - All documentation updated
-
-**Key Features Added**:
-- **CORE Budget**: Hard constraint, CORE tier ≤ 25% of target capacity
-- **Baseline Compaction**: Traditional discrete compaction simulator for comparison
-- **Comprehensive Testing**: 54 tests covering all integration paths
-- Overflow handling: Excess items redirect to HOT with importance=0.95
-- Budget tracking: Real-time utilization monitoring
-- Adaptive rate integration: CORE pressure adjusts pruning behavior
-
-**Test Results**:
-- Total tests: 54/54 passing ✅ (39 pruner + 15 baseline)
-- Code coverage: >95% for all Sprint 2 components
-- Zero regressions in existing functionality
-- Integration tests: 8/8 passing
-
-**Deliverables**:
-- Production code: ~420 lines (pruner + baseline)
-- Test code: ~535 lines (comprehensive coverage)
-- Documentation: Complete (README, SPRINT_2_SUMMARY, SPRINT_2_PROGRESS)
-
-### Sprint 3: Information Preservation ⚠️ **PRELIMINARY**
-**Duration**: Week 5-6 (actual: 4 hours)
-**Status**: Preliminary results (hypothesis needs Sprint 4 validation)
-
-**Completed**:
-- ✅ Experiment 3 implementation with keyword-based recall testing
-- ✅ Discovered and fixed critical bug (baseline not receiving decisions)
-- ✅ 200-interaction test with realistic asymmetric token pattern
-- ⚠️ Results inconclusive: Both systems achieved 100% recall
-
-**Key Findings**:
-- **Continuous Pruning**: 100% recall (validated)
-- **Discrete Baseline**: 100% recall (unexpectedly resilient)
-- **Improvement**: 0% (no discrimination between approaches)
-- **Insight**: Baseline's "keep recent 5 + top 20% important" heuristic more robust than expected
-- **Conclusion**: Synthetic testing insufficient; Sprint 4 (real coding tasks) required for validation
-
-**Why Inconclusive**:
-- Only 2 compaction cycles in 200 interactions (needed 5+)
-- Baseline preserved decisions in "top 20% important items" bucket
-- Keyword presence doesn't capture rationale quality
-- Need real-world task stress for meaningful comparison
-
-**Deliverables**:
-- experiments/experiment_3_preservation.py (500+ lines)
-- SPRINT_3_SUMMARY.md (honest analysis of limitations)
-
-### Sprint 4: Code Quality Benchmark (Next)
-**Duration**: Week 7-8
-**Focus**: Equal or better code generation on SWE-bench-Lite Extended tasks
-
-**See [SPRINT_1_SUMMARY.md](SPRINT_1_SUMMARY.md) for detailed Sprint 1 report.**
-**See [SPRINT_2_SUMMARY.md](SPRINT_2_SUMMARY.md) for detailed Sprint 2 completion report.**
-**See [SPRINT_3_SUMMARY.md](SPRINT_3_SUMMARY.md) for detailed Sprint 3 completion report.**
-
----
-
-**Status**: Phase I - Sprint 3 Preliminary ⚠️ | Sprint 4 (Code Quality) CRITICAL for validation
-**Last Updated**: 2025-10-31
+MIT. See [LICENSE](LICENSE).
